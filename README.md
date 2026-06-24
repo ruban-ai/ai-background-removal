@@ -22,7 +22,7 @@ MP4/H.264 does not reliably support transparency, so transparent output uses Web
 
 The Netlify deployment is browser-only. Videos are processed on the visitor's computer with FFmpeg WebAssembly, so no video is uploaded to your server.
 
-The browser version outputs fast MP4 with the keyed background replaced by a selected solid color. Transparent WebM remains better suited to the server-backed Render/local version because browser-side alpha encoding is much less reliable.
+The browser version outputs transparent WebM by default. MP4 cannot reliably carry transparency, so MP4 export replaces the keyed background with a selected solid color.
 
 1. Connect this repo to Netlify.
 2. Use `public` as the publish directory.

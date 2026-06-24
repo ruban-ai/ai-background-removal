@@ -297,6 +297,8 @@ function buildFfmpegArgs(inputName, outputName, settings) {
     "libvpx",
     "-pix_fmt",
     "yuva420p",
+    "-auto-alt-ref",
+    "0",
     "-deadline",
     "realtime",
     "-cpu-used",
