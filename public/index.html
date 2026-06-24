@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Video Keyer</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <h1>Video Keyer</h1>
+          <p>Remove plain-color backgrounds from video.</p>
+        </div>
+        <div class="status-pill" id="serverStatus">Checking FFmpeg</div>
+      </header>
+
+      <section class="workspace">
+        <div class="preview-panel">
+          <label class="drop-zone" id="dropZone">
+            <input id="videoInput" type="file" accept="video/*">
+            <span class="drop-title">Select video</span>
+            <span class="drop-meta" id="fileMeta">MP4, MOV, WebM, MKV, AVI</span>
+          </label>
+
+          <div class="video-frame">
+            <video id="previewVideo" controls muted playsinline></video>
+            <div class="empty-preview" id="emptyPreview">No video loaded</div>
+          </div>
+        </div>
+
+        <aside class="controls-panel">
+          <form id="processForm">
+            <div class="control-group">
+              <label for="outputMode">Output</label>
+              <select id="outputMode" name="outputMode">
+                <option value="transparent">Transparent WebM</option>
+                <option value="solid">MP4 on solid color</option>
+              </select>
+            </div>
+
+            <div class="color-grid">
+              <div class="control-group">
+                <label for="keyColor">Key color</label>
+                <div class="color-row">
+                  <input id="keyColor" name="keyColor" type="color" value="#00ff00">
+                  <input id="keyHex" type="text" value="#00ff00" maxlength="7" spellcheck="false">
+                </div>
+              </div>
+
+              <div class="control-group" id="backgroundControl">
+                <label for="backgroundColor">Background</label>
+                <div class="color-row">
+                  <input id="backgroundColor" name="backgroundColor" type="color" value="#111827">
+                  <input id="backgroundHex" type="text" value="#111827" maxlength="7" spellcheck="false">
+                </div>
+              </div>
+            </div>
+
+            <div class="slider-group">
+              <label for="similarity">
+                Similarity
+                <output id="similarityValue">0.24</output>
+              </label>
+              <input id="similarity" name="similarity" type="range" min="0.01" max="1" step="0.01" value="0.24">
+            </div>
+
+            <div class="slider-group">
+              <label for="blend">
+                Edge softness
+                <output id="blendValue">0.08</output>
+              </label>
+              <input id="blend" name="blend" type="range" min="0" max="0.4" step="0.01" value="0.08">
+            </div>
+
+            <div class="slider-group">
+              <label for="crf">
+                Compression
+                <output id="crfValue">28</output>
+              </label>
+              <input id="crf" name="crf" type="range" min="8" max="45" step="1" value="28">
+            </div>
+
+            <div class="toggle-row">
+              <label>
+                <input id="despill" name="despill" type="checkbox" checked>
+                Spill cleanup
+              </label>
+              <label>
+                <input id="preserveAudio" name="preserveAudio" type="checkbox">
+                Keep audio
+              </label>
+            </div>
+
+            <div class="actions">
+              <button id="processButton" type="submit" disabled>Process video</button>
+              <button id="cancelButton" type="button" disabled>Cancel</button>
+            </div>
+          </form>
+
+          <div class="progress-panel">
+            <div class="progress-copy">
+              <span id="jobStatus">Waiting for a file</span>
+              <span id="jobPercent">0%</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-bar" id="progressBar"></div>
+            </div>
+            <a id="downloadLink" class="download-link" href="#" hidden>Download output</a>
+          </div>
+        </aside>
+      </section>
+    </main>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
