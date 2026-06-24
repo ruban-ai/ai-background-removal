@@ -35,8 +35,7 @@
             <div class="control-group">
               <label for="outputMode">Output</label>
               <select id="outputMode" name="outputMode">
-                <option value="transparent">Transparent WebM</option>
-                <option value="solid">MP4 on solid color</option>
+                <option value="solid">Fast MP4 on solid color</option>
               </select>
             </div>
 
@@ -77,9 +76,9 @@
             <div class="slider-group">
               <label for="crf">
                 Compression
-                <output id="crfValue">28</output>
+                <output id="crfValue">23</output>
               </label>
-              <input id="crf" name="crf" type="range" min="8" max="45" step="1" value="28">
+              <input id="crf" name="crf" type="range" min="8" max="45" step="1" value="23">
             </div>
 
             <div class="toggle-row">
@@ -113,6 +112,6 @@
       </section>
     </main>
 
-    <script src="/app.js"></script>
+    <script type="module" src="/app.js"></script>
   </body>
 </html>

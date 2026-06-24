@@ -1,3 +1,9 @@
+import { FFmpeg } from "https://unpkg.com/@ffmpeg/ffmpeg@0.12.15/dist/esm/index.js";
+import { fetchFile, toBlobURL } from "https://unpkg.com/@ffmpeg/util@0.12.2/dist/esm/index.js";
+
+const FFMPEG_CORE_BASE = "https://unpkg.com/@ffmpeg/core@0.12.10/dist/esm";
+const BROWSER_LIMIT_MB = 150;
+
 const elements = {
   serverStatus: document.querySelector("#serverStatus"),
   dropZone: document.querySelector("#dropZone"),
@@ -30,38 +36,24 @@ const elements = {
 
 let selectedFile = null;
 let objectUrl = null;
-let activeJobId = null;
-let pollTimer = null;
-let appConfig = {
-  maxUploadMb: 50
-};
+let outputUrl = null;
+let ffmpeg = null;
+let ffmpegLoaded = false;
+let processing = false;
 
 init();
 
 function init() {
-  checkHealth();
+  announceBrowserMode();
   bindFileDrop();
   bindControls();
   bindProcessing();
 }
 
-async function checkHealth() {
-  try {
-    const response = await fetch("/api/health");
-    if (!response.ok) {
-      throw new Error("Server check failed.");
-    }
-    const payload = await response.json();
-    appConfig = payload.limits || appConfig;
-    elements.serverStatus.textContent = payload.ffmpeg ? "FFmpeg ready" : "FFmpeg missing";
-    elements.serverStatus.className = payload.ffmpeg ? "status-pill ready" : "status-pill error";
-    if (!selectedFile) {
-      elements.fileMeta.textContent = `MP4, MOV, WebM, MKV, AVI up to ${appConfig.maxUploadMb} MB`;
-    }
-  } catch (error) {
-    elements.serverStatus.textContent = "Server offline";
-    elements.serverStatus.className = "status-pill error";
-  }
+function announceBrowserMode() {
+  elements.serverStatus.textContent = "Browser mode";
+  elements.serverStatus.className = "status-pill ready";
+  elements.fileMeta.textContent = `MP4, MOV, WebM, MKV, AVI up to ${BROWSER_LIMIT_MB} MB`;
 }
 
 function bindFileDrop() {
@@ -105,75 +97,52 @@ function bindControls() {
   bindSlider(elements.crf, elements.crfValue);
 
   elements.outputMode.addEventListener("change", () => {
-    const solid = elements.outputMode.value === "solid";
-    elements.backgroundControl.hidden = !solid;
-    elements.crf.value = solid ? "20" : "28";
-    elements.crfValue.textContent = elements.crf.value;
+    updateOutputControls(true);
   });
-  elements.backgroundControl.hidden = true;
+  updateOutputControls(false);
 }
 
 function bindProcessing() {
   elements.form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!selectedFile) {
+    if (!selectedFile || processing) {
       return;
     }
 
-    stopPolling();
     setBusy(true);
-    resetProgress("Uploading", 0);
-    elements.downloadLink.hidden = true;
-    elements.downloadLink.removeAttribute("href");
-
-    const formData = new FormData();
-    formData.append("video", selectedFile);
-    formData.append("outputMode", elements.outputMode.value);
-    formData.append("keyColor", elements.keyColor.value);
-    formData.append("backgroundColor", elements.backgroundColor.value);
-    formData.append("similarity", elements.similarity.value);
-    formData.append("blend", elements.blend.value);
-    formData.append("crf", elements.crf.value);
-    formData.append("despill", String(elements.despill.checked));
-    formData.append("preserveAudio", String(elements.preserveAudio.checked));
+    resetProgress("Preparing browser engine", 0);
+    clearDownload();
 
     try {
-      const response = await fetch("/api/jobs", {
-        method: "POST",
-        body: formData
-      });
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload.error || "Upload failed.");
-      }
-
-      activeJobId = payload.id;
-      updateFromJob(payload);
-      pollTimer = window.setInterval(pollJob, 700);
+      await ensureFfmpegLoaded();
+      await processInBrowser();
     } catch (error) {
+      const message = readableError(error);
+      resetProgress(message, 0);
+    } finally {
       setBusy(false);
-      resetProgress(error.message, 0);
     }
   });
 
-  elements.cancelButton.addEventListener("click", async () => {
-    if (!activeJobId) {
+  elements.cancelButton.addEventListener("click", () => {
+    if (!processing || !ffmpeg) {
       return;
     }
-    await fetch(`/api/jobs/${activeJobId}/cancel`, { method: "POST" });
-    stopPolling();
+    ffmpeg.terminate();
+    ffmpeg = null;
+    ffmpegLoaded = false;
+    processing = false;
     setBusy(false);
     resetProgress("Cancelled", 0);
-    activeJobId = null;
   });
 }
 
 function setFile(file) {
-  const maxBytes = (appConfig.maxUploadMb || 50) * 1024 * 1024;
+  const maxBytes = BROWSER_LIMIT_MB * 1024 * 1024;
   if (file.size > maxBytes) {
     selectedFile = null;
     elements.processButton.disabled = true;
-    elements.fileMeta.textContent = `${file.name} is larger than ${appConfig.maxUploadMb} MB`;
+    elements.fileMeta.textContent = `${file.name} is larger than ${BROWSER_LIMIT_MB} MB`;
     resetProgress("Choose a smaller video", 0);
     return;
   }
@@ -192,7 +161,161 @@ function setFile(file) {
   elements.previewVideo.load();
 
   resetProgress("Ready", 0);
-  elements.downloadLink.hidden = true;
+  clearDownload();
+}
+
+async function ensureFfmpegLoaded() {
+  if (ffmpegLoaded && ffmpeg) {
+    return;
+  }
+
+  ffmpeg = new FFmpeg();
+  ffmpeg.on("progress", ({ progress }) => {
+    if (!processing) {
+      return;
+    }
+    const safeProgress = Math.max(0, Math.min(0.99, Number(progress || 0)));
+    resetProgress("Processing in browser", safeProgress);
+  });
+
+  ffmpeg.on("log", ({ message }) => {
+    if (/frame=|time=|speed=/.test(message)) {
+      elements.jobStatus.textContent = "Processing in browser";
+    }
+  });
+
+  resetProgress("Loading FFmpeg WASM", 0);
+  await ffmpeg.load({
+    classWorkerURL: `${window.location.origin}/vendor/ffmpeg/worker.js`,
+    coreURL: await toBlobURL(`${FFMPEG_CORE_BASE}/ffmpeg-core.js`, "text/javascript"),
+    wasmURL: await toBlobURL(`${FFMPEG_CORE_BASE}/ffmpeg-core.wasm`, "application/wasm")
+  });
+  ffmpegLoaded = true;
+}
+
+async function processInBrowser() {
+  processing = true;
+
+  const settings = readSettings();
+  const inputName = `input${extensionFor(selectedFile.name, ".mp4")}`;
+  const outputName = `keyed-${Date.now()}.${settings.outputMode === "transparent" ? "webm" : "mp4"}`;
+
+  resetProgress("Loading video into browser memory", 0.02);
+  await ffmpeg.writeFile(inputName, await fetchFile(selectedFile));
+
+  resetProgress("Processing in browser", 0.04);
+  const exitCode = await ffmpeg.exec(buildFfmpegArgs(inputName, outputName, settings));
+  if (exitCode !== 0) {
+    throw new Error(`FFmpeg failed with exit code ${exitCode}.`);
+  }
+
+  resetProgress("Preparing download", 0.98);
+  const data = await ffmpeg.readFile(outputName);
+  if (!data || data.length === 0) {
+    throw new Error("FFmpeg did not create a valid output file.");
+  }
+  const mimeType = settings.outputMode === "transparent" ? "video/webm" : "video/mp4";
+  outputUrl = URL.createObjectURL(new Blob([data], { type: mimeType }));
+
+  elements.downloadLink.href = outputUrl;
+  elements.downloadLink.download = outputName;
+  elements.downloadLink.textContent = `Download ${settings.outputMode === "transparent" ? "WebM" : "MP4"}`;
+  elements.downloadLink.hidden = false;
+
+  await safeDelete(inputName);
+  await safeDelete(outputName);
+
+  processing = false;
+  resetProgress("Complete", 1);
+}
+
+function readSettings() {
+  const outputMode = elements.outputMode.value === "transparent" ? "transparent" : "solid";
+  return {
+    outputMode,
+    keyColor: normalizeColor(elements.keyColor.value, "00ff00"),
+    backgroundColor: normalizeColor(elements.backgroundColor.value, "111827"),
+    similarity: clampNumber(elements.similarity.value, 0.01, 1, 0.24),
+    blend: clampNumber(elements.blend.value, 0, 0.4, 0.08),
+    crf: Math.round(clampNumber(elements.crf.value, 8, 45, outputMode === "transparent" ? 32 : 23)),
+    preserveAudio: elements.preserveAudio.checked,
+    despill: elements.despill.checked
+  };
+}
+
+function buildFfmpegArgs(inputName, outputName, settings) {
+  const key = `0x${settings.keyColor}`;
+  const chroma = [`chromakey=${key}:${settings.similarity}:${settings.blend}`];
+
+  if (settings.despill) {
+    chroma.push(`despill=type=${guessSpillType(settings.keyColor)}`);
+  }
+
+  if (settings.outputMode === "solid") {
+    const foreground = `${chroma.join(",")},format=rgba`;
+    const filter = [
+      "[0:v]split=2[src][base]",
+      `[src]${foreground}[fg]`,
+      `[base]drawbox=x=0:y=0:w=iw:h=ih:color=0x${settings.backgroundColor}:t=fill[bg]`,
+      "[bg][fg]overlay=shortest=1:format=auto,format=yuv420p,setsar=1[v]"
+    ].join(";");
+
+    const args = ["-i", inputName, "-filter_complex", filter, "-map", "[v]"];
+
+    if (settings.preserveAudio) {
+      args.push("-map", "0:a?", "-c:a", "aac", "-b:a", "128k");
+    } else {
+      args.push("-an");
+    }
+
+    args.push(
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-tune",
+      "zerolatency",
+      "-crf",
+      String(settings.crf),
+      "-movflags",
+      "+faststart",
+      outputName
+    );
+    return args;
+  }
+
+  const args = ["-i", inputName, "-vf", `${chroma.join(",")},format=yuva420p`, "-map", "0:v:0"];
+
+  if (settings.preserveAudio) {
+    args.push("-map", "0:a?", "-c:a", "libopus", "-b:a", "96k");
+  } else {
+    args.push("-an");
+  }
+
+  args.push(
+    "-c:v",
+    "libvpx",
+    "-pix_fmt",
+    "yuva420p",
+    "-deadline",
+    "realtime",
+    "-cpu-used",
+    "8",
+    "-b:v",
+    "1M",
+    "-crf",
+    String(settings.crf),
+    outputName
+  );
+  return args;
+}
+
+async function safeDelete(fileName) {
+  try {
+    await ffmpeg.deleteFile(fileName);
+  } catch (_error) {
+    // The in-browser filesystem may already have released the file after termination.
+  }
 }
 
 function syncColorPair(colorInput, textInput) {
@@ -215,6 +338,16 @@ function bindSlider(input, output) {
   });
 }
 
+function updateOutputControls(resetCrf) {
+  const solid = elements.outputMode.value === "solid";
+  elements.backgroundControl.hidden = !solid;
+
+  if (resetCrf) {
+    elements.crf.value = solid ? "23" : "32";
+    elements.crfValue.textContent = elements.crf.value;
+  }
+}
+
 function sampleVideoColor(event) {
   const video = elements.previewVideo;
   if (!video.videoWidth || !video.videoHeight) {
@@ -235,79 +368,37 @@ function sampleVideoColor(event) {
   elements.keyHex.value = hex;
 }
 
-async function pollJob() {
-  if (!activeJobId) {
-    return;
-  }
-
-  try {
-    const response = await fetch(`/api/jobs/${activeJobId}`);
-    const payload = await response.json();
-    if (!response.ok) {
-      throw new Error(payload.error || "Job not found.");
-    }
-    updateFromJob(payload);
-
-    if (["done", "error", "cancelled"].includes(payload.status)) {
-      stopPolling();
-      setBusy(false);
-      if (payload.status !== "done") {
-        activeJobId = null;
-      }
-    }
-  } catch (error) {
-    stopPolling();
-    setBusy(false);
-    resetProgress(error.message, 0);
-  }
-}
-
-function updateFromJob(job) {
-  const progress = Math.max(0, Math.min(1, Number(job.progress || 0)));
-  const percent = Math.round(progress * 100);
-  elements.progressBar.style.width = `${percent}%`;
-  elements.jobPercent.textContent = `${percent}%`;
-
-  if (job.status === "done") {
-    elements.jobStatus.textContent = "Complete";
-    elements.downloadLink.href = job.downloadUrl;
-    elements.downloadLink.download = job.outputName;
-    elements.downloadLink.hidden = false;
-    return;
-  }
-
-  if (job.status === "error") {
-    elements.jobStatus.textContent = job.error || "Processing failed";
-    return;
-  }
-
-  if (job.status === "running") {
-    elements.jobStatus.textContent = job.durationSeconds
-      ? `Processing ${formatTime(job.processedSeconds)} / ${formatTime(job.durationSeconds)}`
-      : "Processing";
-    return;
-  }
-
-  elements.jobStatus.textContent = job.status;
-}
-
 function resetProgress(status, progress) {
-  const percent = Math.round(progress * 100);
+  const percent = Math.round(Math.max(0, Math.min(1, progress)) * 100);
   elements.jobStatus.textContent = status;
   elements.jobPercent.textContent = `${percent}%`;
   elements.progressBar.style.width = `${percent}%`;
 }
 
 function setBusy(busy) {
+  processing = busy;
   elements.processButton.disabled = busy || !selectedFile;
   elements.cancelButton.disabled = !busy;
 }
 
-function stopPolling() {
-  if (pollTimer) {
-    window.clearInterval(pollTimer);
-    pollTimer = null;
+function clearDownload() {
+  elements.downloadLink.hidden = true;
+  elements.downloadLink.removeAttribute("href");
+  if (outputUrl) {
+    URL.revokeObjectURL(outputUrl);
+    outputUrl = null;
   }
+}
+
+function normalizeColor(value, fallback) {
+  let text = String(value || "").trim().replace(/^#/, "").replace(/^0x/i, "");
+  if (/^[0-9a-f]{3}$/i.test(text)) {
+    text = text.split("").map((char) => char + char).join("");
+  }
+  if (!/^[0-9a-f]{6}$/i.test(text)) {
+    return fallback;
+  }
+  return text.toLowerCase();
 }
 
 function normalizeHex(value) {
@@ -321,10 +412,45 @@ function normalizeHex(value) {
   return null;
 }
 
+function clampNumber(value, min, max, fallback) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, number));
+}
+
+function guessSpillType(hex) {
+  const red = Number.parseInt(hex.slice(0, 2), 16);
+  const green = Number.parseInt(hex.slice(2, 4), 16);
+  const blue = Number.parseInt(hex.slice(4, 6), 16);
+
+  if (blue > green && blue > red) {
+    return "blue";
+  }
+  return "green";
+}
+
+function extensionFor(name, fallback) {
+  const extension = name.match(/\.[a-z0-9]+$/i)?.[0]?.toLowerCase();
+  return extension || fallback;
+}
+
 function rgbToHex(red, green, blue) {
   return `#${[red, green, blue]
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("")}`;
+}
+
+function readableError(error) {
+  const message = String(error?.message || error || "Processing failed.");
+  if (/memory|out of bounds|allocation/i.test(message)) {
+    return "Browser ran out of memory. Try a shorter or smaller video.";
+  }
+  if (/SharedArrayBuffer|cross-origin/i.test(message)) {
+    return "Browser security headers are missing. Check Netlify headers and redeploy.";
+  }
+  return message;
 }
 
 function formatBytes(bytes) {
@@ -336,11 +462,4 @@ function formatBytes(bytes) {
     unit += 1;
   }
   return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
-}
-
-function formatTime(seconds) {
-  const safeSeconds = Math.max(0, Math.floor(seconds || 0));
-  const minutes = Math.floor(safeSeconds / 60);
-  const rest = safeSeconds % 60;
-  return `${minutes}:${String(rest).padStart(2, "0")}`;
 }
